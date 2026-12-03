@@ -1,40 +1,5 @@
-// ========================================
-// SUPABASE CONFIG - XV Años Orianna Atenea
-// ========================================
-const SUPABASE_URL     = 'https://nzpujmlienzfetqcgsxz.supabase.co';
-const SUPABASE_ANON    = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56cHVqbWxpZW56ZmV0cWNnc3h6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ2ODYzMzYsImV4cCI6MjA5MDI2MjMzNn0.xl3lsb-KYj5tVLKTnzpbsdEGoV9ySnswH4eyRuyEH1s';
-const EVENTO_SLUG      = 'xv-anos-orianna-atenea';
-const SB_HEADERS       = { 'apikey': SUPABASE_ANON, 'Authorization': `Bearer ${SUPABASE_ANON}`, 'Content-Type': 'application/json' };
-
-function getSessionId() {
-    const KEY = 'foro7_sid';
-    let sid = localStorage.getItem(KEY);
-    if (!sid) { sid = crypto.randomUUID(); localStorage.setItem(KEY, sid); }
-    return sid;
-}
-const SESSION_ID = getSessionId();
-let eventoIdCache = null;
-let sbDisponible  = true;
-
-async function sbGetEventoId() {
-    if (eventoIdCache) return eventoIdCache;
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/eventos?slug=eq.${EVENTO_SLUG}&select=id&limit=1`, { headers: SB_HEADERS });
-    const [ev] = await r.json();
-    eventoIdCache = ev?.id || null;
-    return eventoIdCache;
-}
-
-async function sbRegistrarVisita(pagina = 'selector') {
-    try {
-        const evento_id = await sbGetEventoId();
-        if (!evento_id) return;
-        await fetch(`${SUPABASE_URL}/rest/v1/visitas`, {
-            method: 'POST',
-            headers: { ...SB_HEADERS, 'Prefer': 'return=minimal' },
-            body: JSON.stringify({ evento_id, pagina, session_id: SESSION_ID })
-        });
-    } catch(e) {}
-}
+// Supabase: lo maneja js/selector-sb.js (code_version 3 + relojes por foto).
+// El trigger reject_old_code_version descarta cualquier escritura sin ellos.
 
 // ========================================
 // GLOBAL VARIABLES - XV Años Orianna Atenea
@@ -2496,97 +2461,31 @@ function mostrarBannerSinSeleccion() {
     document.body.insertBefore(banner, document.body.firstChild);
 }
 
-async function loadSelections(isPoll = false) {
-    if (!isPoll) {
-        // Carga inicial: mostrar localStorage de inmediato (cero latencia)
-        try {
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (saved) photoSelections = JSON.parse(saved);
-        } catch(e) { photoSelections = {}; }
-    }
-
-    if (!sbDisponible) return;
+function loadSelections() {
+    // Carga inmediata desde localStorage; selector-sb.js trae después la verdad de Supabase
     try {
-        const evento_id = await sbGetEventoId();
-        if (!evento_id) { sbDisponible = false; return; }
-
-        const r = await fetch(
-            `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}&select=foto_index,impresion,invitacion,descartada`,
-            { headers: SB_HEADERS }
-        );
-        if (!r.ok) throw new Error(r.status);
-        const rows = await r.json();
-
-        const sbSelections = {};
-        rows.forEach(row => {
-            if (row.impresion || row.invitacion || row.descartada) {
-                sbSelections[row.foto_index] = {
-                    impresion: row.impresion,
-                    invitacion: row.invitacion,
-                    descartada: row.descartada
-                };
-            }
-        });
-
-        if (!isPoll) {
-            // Carga inicial: merge y migrar localStorage a Supabase para que otros lo vean
-            const merged = {...sbSelections};
-            Object.entries(photoSelections).forEach(([idx, sel]) => {
-                if (sel.impresion || sel.invitacion || sel.descartada) merged[idx] = sel;
-            });
-            photoSelections = merged;
-            if (Object.keys(photoSelections).length > 0) {
-                sbSyncSelections().catch(e => console.warn('[Supabase] Migración:', e.message));
-            }
-            sbRegistrarVisita(MODO_TODAS ? 'selector-todas' : 'selector');
-            mostrarBannerSinSeleccion();
-        } else {
-            // Polling: Supabase es la verdad compartida, reemplaza estado local
-            photoSelections = sbSelections;
-        }
-
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(photoSelections)); } catch(e) {}
-        renderGallery(); setupLazyLoad(); updateStats(); updateFilterButtons();
-    } catch(e) {
-        console.warn('[Supabase] Usando localStorage:', e.message);
-        sbDisponible = false;
-    }
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) photoSelections = JSON.parse(saved);
+    } catch(e) { photoSelections = {}; }
 }
 
-async function saveSelections() {
-    // 1. localStorage siempre primero
+function saveSelections() {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(photoSelections));
     } catch(e) {
         showToast('Error al guardar. Verifica el espacio del navegador.', 'error');
     }
-
-    // 2. Sincronizar con Supabase en background (no bloqueante)
-    if (!sbDisponible) return;
-    sbSyncSelections().catch(e => { console.warn('[Supabase] Sync error:', e.message); });
 }
 
-async function sbSyncSelections() {
-    const snapshot = {...photoSelections}; // snapshot BEFORE any await
-    const evento_id = await sbGetEventoId();
-    if (!evento_id) return;
-
-    const rows = Object.entries(snapshot).map(([idx, sel]) => ({
-        evento_id,
-        session_id:  SESSION_ID,
-        foto_index:  parseInt(idx),
-        impresion:   sel.impresion  || false,
-        invitacion:  sel.invitacion || false,
-        descartada:  sel.descartada || false,
-    }));
-
-    if (rows.length === 0) return;
-
-    await fetch(`${SUPABASE_URL}/rest/v1/selecciones?on_conflict=evento_id,foto_index`, {
-        method: 'POST',
-        headers: { ...SB_HEADERS, 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(rows)
-    });
+// Guarda (o quita) una sola foto en Supabase vía selector-sb.js
+function persistPhoto(idx) {
+    saveSelections();
+    const sel = photoSelections[idx];
+    if (sel && (sel.impresion || sel.invitacion || sel.descartada || sel.ampliacion)) {
+        if (window.sbSaveSelection) window.sbSaveSelection(Number(idx), sel);
+    } else if (window.sbDeleteSelection) {
+        window.sbDeleteSelection(Number(idx));
+    }
 }
 
 function swipeSaveAndNext() {
@@ -2597,14 +2496,9 @@ function swipeSaveAndNext() {
         selectedCategories[btn.dataset.category] = btn.classList.contains('selected');
         if (btn.classList.contains('selected')) hasAnySelection = true;
     });
-    if (hasAnySelection) {
-        photoSelections[currentPhotoIndex] = selectedCategories;
-    } else {
-        const idx = currentPhotoIndex;
-        delete photoSelections[idx];
-        if (sbDisponible) sbDeleteSelection(idx).catch(e => console.warn('[Supabase] Delete:', e.message));
-    }
-    saveSelections();
+    if (hasAnySelection) photoSelections[currentPhotoIndex] = selectedCategories;
+    else delete photoSelections[currentPhotoIndex];
+    persistPhoto(currentPhotoIndex);
     updateCard(currentPhotoIndex);
     updateStats();
     updateFilterButtons();
@@ -2617,8 +2511,7 @@ function swipeClearAndNext() {
     const idx = currentPhotoIndex;
     if (photoSelections[idx]) {
         delete photoSelections[idx];
-        if (sbDisponible) sbDeleteSelection(idx).catch(e => console.warn('[Supabase] Delete:', e.message));
-        saveSelections();
+        persistPhoto(idx);
         updateCard(idx);
         updateStats();
         updateFilterButtons();
@@ -2628,31 +2521,11 @@ function swipeClearAndNext() {
     showToast('Selección quitada', 'success');
 }
 
-async function sbDeleteSelection(foto_index) {
-    const evento_id = await sbGetEventoId();
-    if (!evento_id) return;
-    await fetch(
-        `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}&foto_index=eq.${foto_index}`,
-        { method: 'DELETE', headers: SB_HEADERS }
-    );
-}
-
 async function clearAllSelections() {
     if (confirm('¿Estás seguro de que quieres borrar TODAS las selecciones? Esta acción no se puede deshacer.')) {
-        // Borrar de Supabase primero
-        if (sbDisponible) {
-            try {
-                const evento_id = await sbGetEventoId();
-                if (evento_id) {
-                    await fetch(
-                        `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}`,
-                        { method: 'DELETE', headers: SB_HEADERS }
-                    );
-                }
-            } catch(e) { console.warn('[Supabase] Error al borrar:', e.message); }
-        }
+        if (window.sbDeleteAll) await window.sbDeleteAll();
         photoSelections = {};
-        try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+        saveSelections();
         renderGallery();
         setupLazyLoad();
         updateStats();
@@ -2935,7 +2808,7 @@ function saveCurrentSelections() {
     } else {
         delete photoSelections[currentPhotoIndex];
     }
-    saveSelections();
+    persistPhoto(currentPhotoIndex);
     updateStats();
     updateFilterButtons();
 }
@@ -2999,9 +2872,8 @@ function saveModalSelection() {
         photoSelections[currentPhotoIndex] = selectedCategories;
     } else {
         delete photoSelections[currentPhotoIndex];
-        if (sbDisponible) sbDeleteSelection(currentPhotoIndex).catch(e => console.warn('[Supabase] Delete:', e.message));
     }
-    saveSelections();
+    persistPhoto(currentPhotoIndex);
     updateCard(currentPhotoIndex);
     updateStats();
     updateFilterButtons();
@@ -3133,10 +3005,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btnPrevPhoto')?.addEventListener('click', () => navigatePhoto('prev'));
     document.getElementById('btnNextPhoto')?.addEventListener('click', () => navigatePhoto('next'));
 
-    // Polling: sincronizar con otros usuarios cada 30 segundos
-    if (sbDisponible) {
-        setInterval(() => { if (!modalOpen) loadSelections(true); }, 30000);
-    }
+    // Sincronización/realtime con Supabase: js/selector-sb.js
 
     document.addEventListener('keydown', (e) => {
         const modal = document.getElementById('photoModal');
