@@ -3030,6 +3030,8 @@ document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
         saveSelections();
         try { localStorage.setItem(KEY_SCROLL, window.scrollY); } catch (e) {}
+    } else if (typeof window.sbRefreshSelections === 'function') {
+        window.sbRefreshSelections();
     }
 });
 
